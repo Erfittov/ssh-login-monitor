@@ -35,14 +35,26 @@ def build_dashboard(csv_modified_ns):
             "Prioritas /100": score,
         }
         records.append((table_row, labels[index], rules))
-    return sorted(records, key=lambda record: record[0]["Prioritas /100"], reverse=True)
+    dataset = [
+        {
+            "Waktu UTC": row["window_start_utc"],
+            "IP sumber": row["source_ip"],
+            "Login gagal": failed,
+            "Login sukses": successful,
+            "Username unik": usernames,
+            "Label simulasi": label,
+        }
+        for row, (failed, successful, usernames), label in zip(metadata, features, labels)
+    ]
+    ranked = sorted(records, key=lambda record: record[0]["Prioritas /100"], reverse=True)
+    return dataset, ranked
 
 
 st.set_page_config(page_title="SSH Login Monitor", layout="wide")
 st.title("SSH Login Monitor")
 st.caption("Data simulasi · Satu IP sumber per jendela lima menit")
-records = build_dashboard(DEFAULT_CSV.stat().st_mtime_ns)
-activity, evaluation = st.tabs(["Aktivitas", "Evaluasi KNN"])
+dataset, records = build_dashboard(DEFAULT_CSV.stat().st_mtime_ns)
+activity, evaluation, dataset_tab = st.tabs(["Aktivitas", "Evaluasi KNN", "Dataset"])
 
 with activity:
     selected_label = st.selectbox("Filter prediksi KNN", ("Semua", *LABELS))
@@ -86,3 +98,10 @@ with evaluation:
         }}
         for index, label in enumerate(LABELS)
     ])
+
+with dataset_tab:
+    st.caption(
+        f"{len(dataset)} sampel sintetis · Satu baris merangkum aktivitas satu IP "
+        "dalam lima menit. Label simulasi berasal dari skenario pembangkitan data."
+    )
+    st.dataframe(dataset, hide_index=True)
