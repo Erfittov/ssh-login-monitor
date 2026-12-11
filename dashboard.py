@@ -1,12 +1,29 @@
-"""Streamlit dashboard for the synthetic SSH Login Monitor dataset."""
+"""Streamlit dashboard for synthetic SSH activity and Cowrie scores."""
 
 import csv
+from pathlib import Path
 
 import streamlit as st
 from sklearn.metrics import accuracy_score, confusion_matrix
 from sklearn.model_selection import train_test_split
 
 from analyze_ssh import DEFAULT_CSV, LABELS, evaluate_knn, load_dataset, mamdani_priority
+
+
+COWRIE_SCORES = Path(__file__).with_name("cowrie_mamdani_scores.csv")
+
+
+def load_cowrie_scores(source):
+    return [
+        {
+            "Waktu UTC": row["interval_start_utc"],
+            "Login gagal": int(row["failed_logins"]),
+            "Login sukses": int(row["successful_logins"]),
+            "Username unik": int(row["unique_usernames"]),
+            "Prioritas /100": float(row["mamdani_score"]),
+        }
+        for row in csv.DictReader(source)
+    ]
 
 
 @st.cache_data
@@ -52,11 +69,13 @@ def build_dashboard(csv_modified_ns):
 
 st.set_page_config(page_title="SSH Login Monitor", layout="wide")
 st.title("SSH Login Monitor")
-st.caption("Data simulasi · Satu IP sumber per jendela lima menit")
 dataset, records = build_dashboard(DEFAULT_CSV.stat().st_mtime_ns)
-activity, evaluation, dataset_tab = st.tabs(["Aktivitas", "Evaluasi KNN", "Dataset"])
+activity, evaluation, dataset_tab, cowrie_tab = st.tabs(
+    ["Aktivitas", "Evaluasi KNN", "Dataset", "Cowrie"]
+)
 
 with activity:
+    st.caption("Data simulasi · Satu IP sumber per jendela lima menit")
     selected_label = st.selectbox("Filter prediksi KNN", ("Semua", *LABELS))
     filtered = [
         record for record in records
@@ -105,3 +124,28 @@ with dataset_tab:
         "dalam lima menit. Label simulasi berasal dari skenario pembangkitan data."
     )
     st.dataframe(dataset, hide_index=True)
+
+
+with cowrie_tab:
+    st.caption("Skor Mamdani dari log Cowrie · Interval aktif 15 detik")
+    uploaded = st.file_uploader("Unggah CSV skor Cowrie", type=["csv"])
+    try:
+        if uploaded is not None:
+            rows = load_cowrie_scores(uploaded.getvalue().decode("utf-8-sig").splitlines())
+        elif COWRIE_SCORES.is_file():
+            with COWRIE_SCORES.open(encoding="utf-8-sig", newline="") as source:
+                rows = load_cowrie_scores(source)
+        else:
+            rows = []
+
+        if rows:
+            st.caption(f"{len(rows)} interval SSH")
+            st.dataframe(
+                rows,
+                hide_index=True,
+                column_config={"Prioritas /100": st.column_config.NumberColumn(format="%.2f")},
+            )
+        else:
+            st.info("Unggah cowrie_mamdani_scores.csv untuk menampilkan hasil Cowrie.")
+    except (OSError, UnicodeError, csv.Error, KeyError, TypeError, ValueError):
+        st.error("CSV skor Cowrie tidak dapat dibaca. Gunakan hasil ekspor --mamdani-only.")

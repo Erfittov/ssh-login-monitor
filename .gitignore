@@ -2,3 +2,7 @@
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# Local Cowrie data
+cowrie_ssh_15s.csv
+cowrie_mamdani_scores.csv

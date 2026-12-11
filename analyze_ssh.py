@@ -1,7 +1,8 @@
-"""Train and evaluate KNN, then score synthetic SSH activity with Mamdani."""
+"""Evaluate KNN on labeled SSH data or score SSH intervals with Mamdani."""
 
 import argparse
 import csv
+import sys
 from itertools import product
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from sklearn.preprocessing import StandardScaler
 FEATURES = ("failed_logins", "successful_logins", "unique_usernames")
 LABELS = ("normal", "mencurigakan")
 DEFAULT_CSV = Path(__file__).with_name("ssh_login_dummy.csv")
+INTERVAL_COLUMN = "interval_start_utc"
 
 # Sample the output universe at increments of 0.1 points.
 SCORE_AXIS = np.linspace(0, 100, 1001)
@@ -57,27 +59,64 @@ def mamdani_priority(failed, successful, usernames):
     return float(centroid), active_rules
 
 
-def load_dataset(path):
-    with path.open(encoding="utf-8", newline="") as source:
-        rows = list(csv.DictReader(source))
+def read_features(row):
+    values = tuple(int(row[name]) for name in FEATURES)
+    failed, successful, usernames = values
+    if min(values) < 0 or not 1 <= usernames <= failed + successful:
+        raise ValueError("jumlah percobaan atau username tidak valid")
+    return values
 
+
+def load_dataset(path):
     features = []
     labels = []
-    for line_number, row in enumerate(rows, start=2):
-        try:
-            values = tuple(int(row[name]) for name in FEATURES)
-            label = row["label"].strip()
-            failed, successful, usernames = values
-            if min(values) < 0 or not 1 <= usernames <= failed + successful:
-                raise ValueError("jumlah percobaan atau username tidak valid")
-            if label not in LABELS:
-                raise ValueError("label harus normal atau mencurigakan")
-        except (KeyError, TypeError, AttributeError, ValueError) as error:
-            raise ValueError(f"CSV baris {line_number}: {error}") from error
 
-        features.append(values)
-        labels.append(label)
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        for line_number, row in enumerate(reader, start=2):
+            try:
+                values = read_features(row)
+                label = (row["label"] or "").strip()
+                if label not in LABELS:
+                    raise ValueError("label harus normal atau mencurigakan")
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f"CSV baris {line_number}: {error}") from error
+
+            features.append(values)
+            labels.append(label)
+
     return features, labels
+
+
+def score_mamdani_csv(path):
+    columns = (INTERVAL_COLUMN, *FEATURES)
+    results = []
+
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        missing = [name for name in columns if name not in (reader.fieldnames or ())]
+        if missing:
+            raise ValueError(f"Kolom CSV tidak ditemukan: {', '.join(missing)}")
+
+        for line_number, row in enumerate(reader, start=2):
+            try:
+                timestamp = (row[INTERVAL_COLUMN] or "").strip()
+                if not timestamp:
+                    raise ValueError("waktu mulai interval kosong")
+
+                values = read_features(row)
+                score, _ = mamdani_priority(*values)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"CSV baris {line_number}: {error}") from error
+
+            results.append((timestamp, *values, f"{score:.2f}"))
+
+    if not results:
+        raise ValueError("CSV tidak berisi baris data")
+
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow((*columns, "mamdani_score"))
+    writer.writerows(results)
 
 
 def evaluate_knn(features, labels):
@@ -98,10 +137,24 @@ def evaluate_knn(features, labels):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
+    parser.add_argument("--csv", type=Path, help="Path ke dataset CSV.")
+    parser.add_argument(
+        "--mamdani-only",
+        action="store_true",
+        help="Hitung skor Mamdani dari CSV interval SSH tanpa label.",
+    )
     args = parser.parse_args()
 
-    features, labels = load_dataset(args.csv)
+    if args.mamdani_only:
+        if args.csv is None:
+            parser.error("--mamdani-only memerlukan --csv dengan file interval SSH")
+        try:
+            score_mamdani_csv(args.csv)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return
+
+    features, labels = load_dataset(args.csv or DEFAULT_CSV)
     model = evaluate_knn(features, labels)
     demos = [(5, 1, 1), (5, 0, 4)]
     demo_predictions = model.predict(demos)
